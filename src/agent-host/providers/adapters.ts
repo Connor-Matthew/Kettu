@@ -366,13 +366,18 @@ function buildPiThinkingLevelMap(levels: readonly string[]): PiThinkingLevelMap 
 }
 
 function buildPiModelEntry(
-  m: Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels'> & {
+  m: Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels' | 'maxOutputTokens'> & {
     contextWindow?: number | null
   },
   selectedModel: string,
   contextWindow: number | null,
 ): PiRegisteredProviderPayload['models'][number] {
   const ctx = (m.id === selectedModel ? contextWindow : null) ?? m.contextWindow ?? 128_000
+  const limit = m.maxOutputTokens
+  const output =
+    typeof limit === 'number' && Number.isInteger(limit) && limit > 0
+      ? limit
+      : Math.max(4_096, Math.floor(ctx / 4))
   const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
   const piLevels =
     m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
@@ -385,7 +390,7 @@ function buildPiModelEntry(
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: ctx,
-    maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+    maxTokens: Math.min(32_000, ctx, output),
   }
 }
 

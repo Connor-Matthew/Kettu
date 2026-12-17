@@ -984,6 +984,41 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
   })
 
+  it('bounds Pi output limits for both session registration and terminal sync', async () => {
+    const provider = makeProvider()
+    const [model] = provider.models
+    provider.models = [
+      { ...model, maxOutputTokens: 2_048 },
+      { ...model, id: 'short', contextWindow: 8_192, maxOutputTokens: 12_000 },
+      { ...model, id: 'large', maxOutputTokens: 64_000 },
+      { ...model, id: 'missing', contextWindow: 64_000 },
+      { ...model, id: 'invalid', maxOutputTokens: -1 },
+    ]
+    const input = {
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: provider.id, mainModel: model.id },
+      protocol: 'chat',
+      baseUrl: provider.endpoints.chat!,
+    } as const
+    const spec = buildSessionProviderLaunch({ ...input, model: model.id, apiKey: 'test' })
+    const root = await makeTempDir()
+    const { file } = await writeTerminalProviderConfig({
+      ...input,
+      agentId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      token: 'test',
+      backups: makeBackups(root),
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    const limits = (models: { maxTokens: number }[]) => models.map((m) => m.maxTokens)
+    const expected = [2_048, 8_192, 32_000, 16_000, 32_000]
+    expect(limits(spec.piProvider!.models)).toEqual(expected)
+    expect(limits(written.providers.kettu_deepseek.models)).toEqual(expected)
+  })
+
   it('passes configured Pi thinkingLevelMap with max/xhigh opt-in for session launch and terminal models.json', async () => {
     const provider = makeProvider({
       id: 'relay',
