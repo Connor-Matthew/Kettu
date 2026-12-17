@@ -14,11 +14,12 @@ import type {
 import {
   decodeProviderModelChoice,
   resolveProviderRoute,
+  routeUpstreamProtocol,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, HarnessId } from '@shared/thread'
+import type { AgentId, HarnessId, SessionProviderView } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import { AgentRequestError } from '../connection'
@@ -201,6 +202,19 @@ export class AgentProviderManager {
   /** Synchronous check for whether `agentId` has at least one routable bound provider. */
   hasUsableBoundProviderSync(agentId: AgentId): boolean {
     return this.pickUsableBindingSync(agentId) !== null
+  }
+
+  acceptsBoundModel(agentId: AgentId, selection: SessionProviderView, model: string): boolean {
+    const harness = this.deps.agents.harnessOf(agentId)
+    const binding = this.getConfig(agentId).bindings.find(
+      (b) => b.providerId === selection.providerId,
+    )
+    if (!harness || !binding) return false
+    const provider = this.port.getProviderSync?.(binding.providerId)
+    const meta = provider?.models.find((m) => m.id === model && m.enabled && !m.missingUpstream)
+    if (!provider || !meta) return false
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harness, provider, binding, meta))
+    return protocol !== null && (!selection.protocol || selection.protocol === protocol)
   }
 
   /** Picks the first usable bound provider synchronously for initial session routing. */

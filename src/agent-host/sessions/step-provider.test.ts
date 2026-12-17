@@ -125,6 +125,7 @@ async function createTestHarness(params: {
     port: {
       listProviders: async () => providers,
       getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
+      getProviderSync: (id) => providers.find((p) => p.id === id) ?? null,
       listPresets: async () => [],
       readProviderKey: async () => 'sk-custom-secret',
       importProvider: async () => providers[0]!,
@@ -171,6 +172,7 @@ async function createTestHarness(params: {
     ],
   }
   const configState: ConfigOption[] = [modeOption, modelOption]
+  let target: Parameters<AgentConnection['register']>[1]
 
   const fakeConnection: Partial<AgentConnection> = {
     isClosed: false,
@@ -194,7 +196,9 @@ async function createTestHarness(params: {
     removeHidden: async () => {},
     prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
     cancel: async () => {},
-    register: () => {},
+    register: (_id, registered) => {
+      target = registered
+    },
     unregister: () => {},
     closeSession: async () => {},
   }
@@ -269,10 +273,60 @@ async function createTestHarness(params: {
       }) as never,
   })
   managers.push(sessions)
-  return { sessions, store, dir, repoDir, launches, setConfigCalls }
+  const reportModel = (value: string) => {
+    const config = [modeOption, { ...modelOption, value }]
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+  }
+  return { sessions, store, dir, repoDir, launches, setConfigCalls, reportModel }
 }
 
 describe('Internal session creation resolves agent defaultSelection provider', () => {
+  it.each([true, false])(
+    'keeps bare model overrides on the bound provider (officialDisabled: %s)',
+    async (officialDisabled) => {
+      const providerId = 'custom-codex'
+      const mainModel = 'custom-gpt-5'
+      const model = 'custom-gpt-5-mini'
+      const { sessions, store, repoDir, launches, reportModel } = await createTestHarness({
+        agentId: 'codex',
+        agentProvidersConfig: {
+          codex: {
+            bindings: [{ providerId, mainModel }],
+            officialDisabled,
+            defaultSelection: officialDisabled
+              ? undefined
+              : { kind: 'provider', providerId, model: mainModel },
+          },
+        },
+      })
+      const created = await sessions.create(
+        { agentId: 'codex', projectPath: repoDir, options: { model } },
+        'win-1',
+      )
+      expect(launches[0]?.providerLaunch?.codexThreadConfig?.model).toBe(model)
+      expect(created.provider).toMatchObject({ providerId, model })
+      const saved = async () => {
+        await sessions.flush()
+        return (await store.load()).sessions.find((s) => s.id === created.id)
+      }
+      expect(await saved()).toMatchObject({ model, provider: { providerId, model } })
+      reportModel(mainModel)
+      expect(sessions.summary(created.id).provider?.model).toBe(mainModel)
+      expect(await saved()).toMatchObject({
+        config: { model: mainModel },
+        model: mainModel,
+        provider: { providerId, model: mainModel },
+      })
+      reportModel('gpt-5.4')
+      expect((await saved())?.provider?.model).toBe(mainModel)
+      const unmatched = await sessions.create(
+        { agentId: 'codex', projectPath: repoDir, options: { model: 'gpt-5.4' } },
+        'win-1',
+      )
+      expect(unmatched.provider).toMatchObject({ providerId, model: mainModel })
+    },
+  )
+
   it('createStep inherits Codex defaultSelection provider, persists record.provider, and threads providerLaunch', async () => {
     const { sessions, store, repoDir, launches } = await createTestHarness({
       agentId: 'codex',

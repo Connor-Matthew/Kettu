@@ -15096,12 +15096,16 @@ export class SessionManager {
     options: Record<string, string | boolean>
   } {
     const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
+    let bareModel: string | undefined
     let decodedFromOption: SessionProviderView | null = null
     for (const modelId of this.modelOptionIdsOf(agentId)) {
       const raw = cleanOptions[modelId]
       if (typeof raw !== 'string') continue
       const decoded = decodeProviderModelChoice(raw)
-      if (!decoded) continue
+      if (!decoded) {
+        if (raw.trim()) bareModel ??= raw.trim()
+        continue
+      }
       decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
       cleanOptions[modelId] = decoded.modelId
     }
@@ -15118,13 +15122,17 @@ export class SessionManager {
     if (decodedFromOption) {
       return { provider: decodedFromOption, explicitOfficial: false, options: cleanOptions }
     }
+    const withRequestedModel = (selection: SessionProviderView): SessionProviderView =>
+      bareModel && this.deps.agentProviders?.acceptsBoundModel(agentId, selection, bareModel)
+        ? { ...selection, model: bareModel }
+        : selection
     const def = cfg?.defaultSelection
     if (def?.kind === 'provider') {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
       const model = def.model?.trim() || binding?.mainModel?.trim() || ''
       if (binding || model) {
         return {
-          provider: { providerId: def.providerId, model },
+          provider: withRequestedModel({ providerId: def.providerId, model }),
           explicitOfficial: false,
           options: cleanOptions,
         }
@@ -15142,7 +15150,7 @@ export class SessionManager {
         })()
       if (picked) {
         return {
-          provider: picked,
+          provider: withRequestedModel(picked),
           explicitOfficial: false,
           options: cleanOptions,
         }
@@ -15163,7 +15171,7 @@ export class SessionManager {
         const model = binding?.mainModel?.trim() || ''
         if (binding) {
           return {
-            provider: { providerId: binding.providerId, model },
+            provider: withRequestedModel({ providerId: binding.providerId, model }),
             explicitOfficial: false,
             options: cleanOptions,
           }
@@ -16221,6 +16229,17 @@ export class SessionManager {
     )
   }
 
+  private syncRuntimeProvider(live: Live, config: readonly ConfigOption[]): void {
+    const { provider, agentId } = live.record
+    if (!provider || live.replaying || live.pendingModelSwitch || live.pendingProviderSwitch) return
+    const model = usageModelOf(config)
+    if (!model || model === provider.model || isSyntheticOnlyConfig(config)) return
+    if (!this.deps.agentProviders?.acceptsBoundModel(agentId, provider, model)) return
+    live.record.provider = { ...provider, model }
+    live.record.model = model
+    this.update(live, { provider: live.record.provider })
+  }
+
   private persist(live: Live): void {
     if (!live.saved || live.removing || !this.records.has(live.id)) return
     const session = live.thread.session
@@ -16435,7 +16454,13 @@ export class SessionManager {
         this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
       }
     }
-    if (hadConfigPatch && live.saved) this.persist(live)
+    if (hadConfigPatch) {
+      // Launch and handoff can still report the previous model before the new selection lands.
+      if (!live.applyingPendingSwitch && live.thread.session.status !== 'starting') {
+        this.syncRuntimeProvider(live, live.thread.session.config)
+      }
+      if (live.saved) this.persist(live)
+    }
     if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
@@ -26753,6 +26778,7 @@ export class SessionManager {
                 ? { context: { key: '', breakdown: null, loading: false, error: null } }
                 : {}),
             })
+            if (modelChanged) this.syncRuntimeProvider(live, nextConfig)
             if (live.saved) this.persist(live)
             this.touch(live.id)
             if (pendingModel.remember && this.shouldRememberOption(live, option)) {
@@ -38960,6 +38986,7 @@ export class SessionManager {
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
+          if (modelChanged) this.syncRuntimeProvider(live, next)
           if (live.saved) this.persist(live)
           const appliedOption = next.find((o) => o.id === optionId) ?? liveOption ?? option
           const rememberedValue =
