@@ -2785,6 +2785,9 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+.kbr-row {
+  position: relative;
+}
 .kbr-row.is-sel > .k-hit {
   background: var(--bg-hover);
 }
